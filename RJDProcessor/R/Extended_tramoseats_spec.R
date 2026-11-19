@@ -628,7 +628,11 @@ extended_tramoseats_spec_list_from_workspace <-  function(workspace, data_reader
 
     series        <-  m[[1]][[series_name]]
     #browser()
-    if(is.null(m[[1]][[series_name]])) # due to ramps or Intervention variable...
+    # Serie con rampe: sempre dal modello Java. Dal modello R le rampe entrano tra le variabili
+    # utente (usrdef.varType "Series") e il loro coefficiente fissato non viene letto; inoltre
+    # RJDemetra non riesce a leggere il modello (NULL) se una rampa inizia o finisce a gennaio.
+    has_ramps <- jm[[1]][[series_name]]$spec$getCore()$getTramoSpecification()$getRegression()$getRampsCount() > 0
+    if(is.null(m[[1]][[series_name]]) || has_ramps) # due to ramps or Intervention variable...
     {
       #... try to load series from jm
 
@@ -710,27 +714,27 @@ extended_tramoseats_spec_list_from_workspace <-  function(workspace, data_reader
               #browser()
               all_model_vars_info$ramps[[series_name]] <- lapply(all_model_vars_info$ramps[[series_name]], function(ramp) {
                 if (ramp$start == rp$start && ramp$end == rp$end) {  if(!is.null(jRegression$getFixedCoefficients(rp$name))){ramp$fixed_coef <- jRegression$getFixedCoefficients(rp$name)} else {ramp$fixed_coef <- 0} } #{ramp$fixed_coef <- NA}   }
-                return(ramp)  })
+                    return(ramp)  })
             }
 
           }
 
           ivs <- get_intervention_variables_from_java(ts)
-          #   if(length(ivs)>0)
-          #   {
-          #     #browser()
-          #     for (iv in ivs)
-          #     {
-          #       #browser()
-          #
-          #       # correspondingSequence = function that returns TRUE if the sequence of intervention_var is the same as the sequence of an iv
-          #       all_model_vars_info$intervention_vars[[series_name]] <- lapply(all_model_vars_info$intervention_vars[[series_name]], function(intervention_var) {
-          #         if(correspondingSequence && intervention_var$delta == iv$delta && intervention_var$delta_s == iv$delta_s && intervention_var$D1DS == iv$D1DS) {  if(!is.null(jRegression$getFixedCoefficients(iv$name))){intervention_var$fixed_coef <- jRegression$getFixedCoefficients(iv$name)} else {iv$fixed_coef <- 0} } #{iv$fixed_coef <- NA}   }
-          #         return(intervention_var)  })
-          #     }
-          #
-          #   }
-          #
+        #   if(length(ivs)>0)
+        #   {
+        #     #browser()
+        #     for (iv in ivs)
+        #     {
+        #       #browser()
+        #
+        #       # correspondingSequence = function that returns TRUE if the sequence of intervention_var is the same as the sequence of an iv
+        #       all_model_vars_info$intervention_vars[[series_name]] <- lapply(all_model_vars_info$intervention_vars[[series_name]], function(intervention_var) {
+        #         if(correspondingSequence && intervention_var$delta == iv$delta && intervention_var$delta_s == iv$delta_s && intervention_var$D1DS == iv$D1DS) {  if(!is.null(jRegression$getFixedCoefficients(iv$name))){intervention_var$fixed_coef <- jRegression$getFixedCoefficients(iv$name)} else {iv$fixed_coef <- 0} } #{iv$fixed_coef <- NA}   }
+        #         return(intervention_var)  })
+        #     }
+        #
+        #   }
+        #
 
 
         }
@@ -1313,3 +1317,4 @@ get_intervention_variables_from_java<- function(series)
 
 
 }
+

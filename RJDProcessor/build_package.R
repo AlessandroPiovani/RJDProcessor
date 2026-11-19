@@ -34,3 +34,6 @@ devtools::build_manual(pkg = "C:\\Users\\UTENTE\\OneDrive - ISTAT\\Desktop\\RJDo
 
 install.packages("C:\\Users\\UTENTE\\OneDrive - ISTAT\\Desktop\\RJDopenCruncher\\RJDProcessor_1.2.1.tar.gz", type="source", repos = NULL)
 # install.packages("C:\\Users\\alessandro.piovani\\Desktop\\github_repo\\RJDProcessor\\RJDProcessor_1.2.1.tar.gz", type="source", repos = NULL)
+
+
+.libPaths()
