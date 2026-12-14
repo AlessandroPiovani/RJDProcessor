@@ -28,8 +28,39 @@ setMethod ("read_data", signature("Data_reader_csv_istat_format"),
               names(data) <- gsub("\"", "", names(data))
               data[] <- lapply(data, function(x) gsub("\"", "", x))
 
-              # Convert dates in format "YEARqMONTH" to an R format
-              timestamps   <- as.Date(gsub("([0-9]+)q([0-9]+)", "\\1-\\2-01", data[[1]]))
+              # Dates in ISTAT format "AAAAqNN". NN is:
+              #  - the month (1..12) for monthly series;
+              #  - the quarter (1..4) or the first month of the quarter (01, 04, 07, 10) for quarterly series.
+              # Frequency and period are detected from ALL the dates (before: only from the first two, so with
+              # quarters numbered 1..4 quarterly series were read as monthly).
+              # Row names are returned as the first day of the period ("AAAA-MM-01", for quarters MM = 01, 04, 07, 10),
+              # so that the frequency (1 or 3 months between dates) is unambiguous for the functions that use them.
+              date_strings <- trimws(data[[1]][-1])
+              if (!all(grepl("^[0-9]{4}q[0-9]{1,2}$", date_strings))) {
+                bad <- date_strings[!grepl("^[0-9]{4}q[0-9]{1,2}$", date_strings)][1]
+                stop("Data_reader_csv_istat_format: date not in AAAAqNN format: '", bad, "'")
+              }
+              years <- as.integer(sub("q.*$", "", date_strings))
+              nums  <- as.integer(sub("^[0-9]{4}q", "", date_strings))
+              same_year <- which(diff(years) == 0)
+              step <- if (length(same_year) > 0) nums[same_year[1] + 1] - nums[same_year[1]] else NA
+              if (!is.na(step) && step == 3) {
+                months <- nums                      # quarterly, first month of the quarter (1, 4, 7, 10)
+              } else if (!is.na(step) && step == 1 && max(nums) <= 4) {
+                months <- 3 * (nums - 1) + 1        # quarterly, quarters numbered 1..4
+              } else if (!is.na(step) && step == 1 && max(nums) <= 12) {
+                months <- nums                      # monthly
+              } else {
+                stop("Data_reader_csv_istat_format: frequency not detectable from the dates (step ", step, ")")
+              }
+              period_step <- ifelse(!is.na(step) && step == 1 && max(nums) > 4, 1, 3)
+              idx <- years * 12 + months
+              if (any(diff(idx) != period_step)) {
+                k <- which(diff(idx) != period_step)[1]
+                stop("Data_reader_csv_istat_format: dates not consecutive: ", date_strings[k], " -> ", date_strings[k + 1])
+              }
+              timestamps <- as.Date(sprintf("%04d-%02d-01", years, months))
+              timestamps <- c(as.Date(NA), timestamps)   # placeholder for the header row, removed below
 
               # Removes NA value that is the name of the column of the dates
               timestamps   <- timestamps[-1]
@@ -50,11 +81,8 @@ setMethod ("read_data", signature("Data_reader_csv_istat_format"),
               r_names <-  rownames(mts)
               c_names <-  colnames(mts)
 
-              # auto detection of the time series frequency
-              d1         <- as.Date(timestamps[1])
-              d2         <- as.Date(timestamps[2])
-              month_diff <- abs(as.numeric(format(d1, "%m")) - as.numeric(format(d2, "%m")))
-              freq       <- 12/month_diff
+              # time series frequency, from the distance between the dates (1 month = monthly, 3 = quarterly)
+              freq <- 12 / period_step
 
 
               # Loop to create a ts object for each column

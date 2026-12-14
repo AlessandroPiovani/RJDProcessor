@@ -1,3 +1,4 @@
+
 require(RJDemetra)
 require(rjson)
 
@@ -134,59 +135,6 @@ rJavaRampsAndIVsHandling <- function(sa, ramps, intervention_variables)
 
 
 
-# Applica i coefficienti ARIMA del JSON direttamente sulla specifica Java della serie.
-# Serve perche' RJDemetra (tramoseats_spec) tratta un coefficiente pari a 0 come "libero"
-# anche se e' "Fixed": cosi' un vincolo come phi(2) = 0 andrebbe perso.
-# Ordine dei coefficienti (come RJDemetra e il processore Java):
-#   phi(1..p), theta(1..q), bphi(1..bp), btheta(1..bq)
-# Tipi: "Fixed" e "Initial" con il loro valore; tutto il resto = libero (stimato).
-apply_arima_coefficients <- function(sa, args)
-{
-  if (!isTRUE(as.logical(args$arima.coefEnabled))) return(sa)
-
-  coef <- args$arima.coef
-  type <- args$arima.coefType
-  if (is.null(coef) || is.null(type)) return(sa)
-  coef <- suppressWarnings(as.numeric(unlist(coef)))
-  type <- as.character(unlist(type))
-
-  order_of <- function(x) if (is.null(x) || length(x) == 0 || is.na(x)) 0L else as.integer(x)
-  ord <- c(p  = order_of(args$arima.p),  q  = order_of(args$arima.q),
-           bp = order_of(args$arima.bp), bq = order_of(args$arima.bq))
-  if (length(coef) != sum(ord) || length(type) != sum(ord))
-  {
-    warning("arima.coef / arima.coefType: ", length(coef), " / ", length(type),
-            " valori invece di ", sum(ord), " (p+q+bp+bq): coefficienti ARIMA non applicati")
-    return(sa)
-  }
-
-  ParameterType <- J("ec/tstoolkit/ParameterType")
-  new_param <- function(k)
-  {
-    if (type[k] == "Fixed" && !is.na(coef[k]))
-      return(.jnew("ec/tstoolkit/Parameter", as.double(coef[k]), ParameterType$Fixed))
-    if (type[k] == "Initial" && !is.na(coef[k]))
-      return(.jnew("ec/tstoolkit/Parameter", as.double(coef[k]), ParameterType$Initial))
-    return(.jnew("ec/tstoolkit/Parameter"))   # libero
-  }
-
-  jArima  <- sa$spec$getCore()$getTramoSpecification()$getArima()
-  setters <- c(p = "setPhi", q = "setTheta", bp = "setBPhi", bq = "setBTheta")
-  start   <- 0
-  for (nm in names(setters))
-  {
-    n <- ord[[nm]]
-    if (n > 0)
-    {
-      params <- .jarray(lapply(start + seq_len(n), new_param), contents.class = "ec/tstoolkit/Parameter")
-      .jcall(jArima, "V", setters[[nm]], params)
-      start <- start + n
-    }
-  }
-  return(sa)
-}
-
-
 #' Turn a JD_JSON in a virtual workspace
 #'
 #' This function obtain a virtual workspace from a JD_JSON file.
@@ -245,10 +193,12 @@ JD_JSON_to_virtual_workspace <- function(JSON_file, input_data_reader, ext_reg_d
       # Compute the start based on the first not-NA value
       start_date <- timestamps[start_index]
 
-      # auto detection of frequency
+      # auto detection of frequency: months between two consecutive dates, counting the years too
+      # (before: only the months, so Dec -> Jan or Q4 -> Q1 gave a wrong frequency)
       d1         <- as.Date(timestamps[start_index])
       d2         <- as.Date(timestamps[start_index+1])
-      month_diff <- abs(as.numeric(format(d1, "%m")) - as.numeric(format(d2, "%m")))
+      month_diff <- (as.numeric(format(d2, "%Y")) * 12 + as.numeric(format(d2, "%m"))) -
+                    (as.numeric(format(d1, "%Y")) * 12 + as.numeric(format(d1, "%m")))
       freq       <- 12/month_diff
 
 
@@ -256,7 +206,9 @@ JD_JSON_to_virtual_workspace <- function(JSON_file, input_data_reader, ext_reg_d
       year  <- as.integer(substr(start_date, 1, 4))  # Extract the first 4 characters (year) and cast them to integer
       month <- as.integer(substr(start_date, 6, 7))  # Extract characters 6 and 7 (month) and cast them to integer
 
-      start <- c(year, month)
+      # start = c(year, period): for quarterly series the period is the quarter, not the month
+      # (before: c(year, month), so a quarterly series starting in April started in the IV quarter)
+      start <- c(year, (month - 1) %/% (12 / freq) + 1)
 
       #browser()
 
@@ -291,20 +243,6 @@ JD_JSON_to_virtual_workspace <- function(JSON_file, input_data_reader, ext_reg_d
       tramoseats_spec_args$series_start = NULL  # re-set it after do.call(...)
       tramoseats_spec_args$series_end   = NULL  # re-set it after do.call(...)
 
-      # Span della serie di tipo First / Last / Excluding (non supportato da tramoseats_spec)
-      series_first     <- tramoseats_spec_args$series_first
-      series_last      <- tramoseats_spec_args$series_last
-      series_exclFirst <- tramoseats_spec_args$series_exclFirst
-      series_exclLast  <- tramoseats_spec_args$series_exclLast
-      tramoseats_spec_args$series_first     = NULL
-      tramoseats_spec_args$series_last      = NULL
-      tramoseats_spec_args$series_exclFirst = NULL
-      tramoseats_spec_args$series_exclLast  = NULL
-
-      # Media fissata (non supportata da tramoseats_spec): applicata dopo, sulla specifica Java
-      arima_mu_fixed_value <- tramoseats_spec_args$arima.muFixedValue
-      tramoseats_spec_args$arima.muFixedValue = NULL
-
 
       spec <- do.call(RJDemetra::tramoseats_spec, tramoseats_spec_args)
       #browser()
@@ -321,34 +259,9 @@ JD_JSON_to_virtual_workspace <- function(JSON_file, input_data_reader, ext_reg_d
       }
       sa <- rJavaRampsAndIVsHandling(sa, ramps, intervention_variables)
 
-      # Coefficienti ARIMA (anche quelli fissati a 0, che RJDemetra lascerebbe liberi)
-      sa <- apply_arima_coefficients(sa, tramoseats_spec_args)
-
-      # Media fissata al valore del JSON, solo se la media e' nel modello (arima.mu = TRUE)
-      if(isTRUE(as.logical(tramoseats_spec_args$arima.mu)) && !is.null(arima_mu_fixed_value) &&
-         length(arima_mu_fixed_value) > 0 && !is.na(arima_mu_fixed_value) && arima_mu_fixed_value != "NA")
-      {
-        ParameterType <- J("ec/tstoolkit/ParameterType")
-        jMu <- .jnew("ec/tstoolkit/Parameter", as.double(arima_mu_fixed_value), ParameterType$Fixed)
-        sa$spec$getCore()$getTramoSpecification()$getArima()$setMu(jMu)
-      }
-
       # browser()
 
-      value_present <- function(x) !is.null(x) && length(x) > 0 && !is.na(x) && x != "NA"
-      excl_first <- if (value_present(series_exclFirst)) as.integer(series_exclFirst) else 0L
-      excl_last  <- if (value_present(series_exclLast))  as.integer(series_exclLast)  else 0L
-
-      if(value_present(series_first))      # span: prime N osservazioni (precedenza a first, come nel Java)
-      {
-        sa$spec$getBasic()$getSpan()$first(as.integer(series_first))
-      } else if(value_present(series_last)) # span: ultime N osservazioni
-      {
-        sa$spec$getBasic()$getSpan()$last(as.integer(series_last))
-      } else if(excl_first != 0 || excl_last != 0) # span: escludi prime / ultime N osservazioni
-      {
-        sa$spec$getBasic()$getSpan()$excluding(excl_first, excl_last)
-      } else if((is.null(series_start) || is.na(series_start)) && (is.null(series_end) || is.na(series_end)))
+      if((is.null(series_start) || is.na(series_start)) && (is.null(series_end) || is.na(series_end)))
       {
         sa$spec$getBasic()$getSpan()$all()
       } else if(!(is.null(series_start) || is.na(series_start)) && (is.null(series_end) || is.na(series_end)))
@@ -565,7 +478,7 @@ JD_JSON_from_virtual_workspace <- function(ws, ext_reg_input_data_reader, JSON_f
 
   # Last specification without "," at the end
   current_spec <- series_spec_list[[n]]
-  json_spec <- to_JD_JSON(current_spec, indent = TRUE, diff = diff, basic_spec = current_spec@spec) # basic_spec mancava per l'ultima serie
+  json_spec <- to_JD_JSON(current_spec, indent = TRUE, diff = diff)
   writeLines(json_spec, con, sep = "")
 
   writeLines("\n]", con, sep = "")
@@ -782,3 +695,4 @@ from_full_to_reduced_JD_JSON_file<-function(JD_JSON_file, output_file_name=NA, i
 
 
 }
+
